@@ -1,0 +1,57 @@
+# Mirrors the merged view into the dedicated Google calendar.
+# Set up once by the owner; neither the app nor the routine edits this file.
+name: mirror
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * *' # daily staleness check (05:00 Cairo in winter)
+  workflow_dispatch: {}
+
+# One run at a time; a newer queued run replaces an older queued one.
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SYNCER_VERSION: v0.1.0          # REPLACE when deploying a new syncer
+  SYNCER_SHA256: REPLACE_WITH_SHA256_FROM_RELEASE
+  CODE_REPO: OWNER/super-duper-calendar # REPLACE with the code repo
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check out the previous commit for history checks
+        run: |
+          if git rev-parse -q --verify HEAD~1 >/dev/null; then
+            git worktree add ../prev HEAD~1
+          fi
+      - name: Download pinned syncer
+        env:
+          GH_TOKEN: ${{ secrets.CODE_REPO_TOKEN || github.token }}
+        run: |
+          gh release download "$SYNCER_VERSION" -R "$CODE_REPO" -p syncer-linux-amd64 -D "$RUNNER_TEMP"
+          echo "$SYNCER_SHA256  $RUNNER_TEMP/syncer-linux-amd64" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/syncer-linux-amd64"
+      - name: Validate and sync to Google Calendar
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          MIRROR_CALENDAR_ID: ${{ secrets.MIRROR_CALENDAR_ID }}
+        run: |
+          prev=()
+          if [ -d ../prev ]; then prev=(-prev ../prev); fi
+          "$RUNNER_TEMP/syncer-linux-amd64" sync -data . "${prev[@]}"
+      - name: Fail if the routine has stopped refreshing jobs
+        if: github.event_name == 'schedule'
+        run: '"$RUNNER_TEMP/syncer-linux-amd64" stale -data .'
