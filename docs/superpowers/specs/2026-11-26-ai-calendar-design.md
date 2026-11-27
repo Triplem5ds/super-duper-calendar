@@ -36,7 +36,7 @@ means Claude as the implementer.
 5. Data synced through a private GitHub repo (the source of truth).
 6. A local MCP server so Claude Code / Claude Desktop on the laptop can read and
    change the calendar directly.
-7. A mirror syncer (GitHub Action in the data repo) that keeps the Google Calendar
+7. A mirror syncer (GitHub Action in a separate private mirror repo) that keeps the Google Calendar
    mirror equal to the merged view after every push.
 
 Success = requests of each kind below work end to end and reach the phone. The
@@ -127,7 +127,7 @@ thin layer) so C remains a cheap fallback.
 
 | | Where | Trade-off |
 |---|---|---|
-| **A (chosen)** | GitHub Action in the data repo, on every push | Syncs any change (app or routine) within 10 minutes, laptop on or off; deterministic code, no Claude runs. Needs Google credentials as repo secrets. |
+| **A (chosen)** | GitHub Action in a separate private mirror repo, started by every push to the data repo | Syncs any change (app or routine) within 10 minutes, laptop on or off; deterministic code, no Claude runs. Needs Google credentials as repo secrets, kept in the mirror repo (see Security). |
 | B | Inside the desktop app | Routine-made events don't reach the phone while the laptop is off. |
 | C | Inside the Claude routine | Manual events wait for the next run; spends Claude effort on mechanical work. |
 
@@ -192,7 +192,7 @@ overrides.json          app writes: per-event edits to Claude's events
 cancelled.json          app writes: cancelled event IDs / occurrence keys
 ROUTINE.md              setup (owner): the routine's instructions
 schema_version          setup (owner): data format version, e.g. "1"
-.github/workflows/      setup (owner): mirror syncer workflow
+.github/workflows/      setup (owner): notify-mirror workflow (starts the mirror run)
 ```
 
 **Ownership rule:** every file has exactly one writer: the app, the routine, or
@@ -420,8 +420,10 @@ Secrets in the routine environment: none beyond GitHub access. Network access: f
 ### Google Calendar mirror (phone reminders)
 
 A Go program (`syncer`) built from the code repo, sharing the merge package with
-the app, run by a GitHub Actions workflow in the data repo:
-- on every push to `main`, plus a manual "run" button;
+the app, run by a GitHub Actions workflow in a separate private mirror repo, which
+checks out the data repo with a read-only deploy key:
+- on every push to the data repo's `main` (a small data-repo workflow starts the
+  mirror run with `workflow_dispatch`), plus a manual "run" button;
 - once a day on a `schedule:` trigger, which also runs the staleness check below.
 
 Workflow concurrency is limited to one run at a time; a newer push cancels a queued
@@ -455,8 +457,8 @@ older run.
 
 - **Edits made in Google Calendar** are overwritten on the next sync (accepted; the
   app is the place to edit).
-- **Secrets** (repo secrets): Google OAuth client ID/secret, the owner's refresh
-  token, mirror calendar ID. A one-time setup command (in the app or a CLI) runs the
+- **Secrets** (repo secrets of the mirror repo, never the data repo): Google OAuth
+  client ID/secret, the owner's refresh token, mirror calendar ID. A one-time setup command (in the app or a CLI) runs the
   OAuth flow with the narrowest scope that works (risk R5) and prints the values to
   paste in.
 - **Failure visibility:**
@@ -507,7 +509,10 @@ Later, mobile = host the same MCP server remotely against the same data repo (se
 - **Prompt injection in the routine.** The routine reads untrusted web pages, has
   full network access, and can push to the data repo. Mitigations:
   - no syncer code in the data repo (pinned binary);
-  - the routine's GitHub credential must not be able to change `.github/` (R3);
+  - the Google secrets live in a separate private mirror repo that the routine's
+    tasks are never given (R3). The routine can change the data repo's `.github/`
+    (GitHub push rules that block paths exist only for organization repos), so
+    the data repo holds only a token that can start mirror runs;
   - `ROUTINE.md` changes are visible in git history, and the app shows a warning
     when a commit not made by the owner changes `ROUTINE.md` or `schema_version`.
 
@@ -522,7 +527,9 @@ Later, mobile = host the same MCP server remotely against the same data repo (se
   server"). `run_jobs_now` counts toward the trigger cap, so a misbehaving client
   can't exhaust the plan.
 - **Secrets at rest.** On the laptop, in the OS keyring; in GitHub, as repo secrets
-  used only by the syncer workflow.
+  of the mirror repo, used only by its sync workflow. The data repo holds one
+  low-value secret: a fine-grained token limited to "Actions: read and write" on
+  the mirror repo. The mirror repo reads the data repo with a read-only deploy key.
 
 ### Verify early (each with its fallback)
 
@@ -530,7 +537,7 @@ Later, mobile = host the same MCP server remotely against the same data repo (se
 |---|---|---|
 | R1 | Wails v3 tray + notifications work on the owner's Linux desktop. | Approach C (headless Go daemon + browser UI); the Go core is unchanged. |
 | R2 | The routine can push to `main` of the data repo. | v1 blocked; revisit the data-flow design before building further. |
-| R3 | The routine's GitHub credential cannot change `.github/` (pushes touching workflows are rejected). | Add a repository ruleset that blocks the routine's pushes to `.github/**`; if that isn't possible, revisit before storing Google secrets. |
+| R3 | A workflow the routine pushes cannot reach the Google secrets. | Result 2026-11-27: the routine *can* push to `.github/`, and path push rules need an organization repo. Fix adopted: secrets and the sync workflow moved to a private mirror repo the routine can't reach (verified: clone refused). |
 | R4 | Pushes made by the routine trigger the syncer workflow. | The daily scheduled run still syncs once a day; the app can also trigger the workflow via the GitHub API after it sees a routine commit. |
 | R5 | Per-event reminders set through the API with the owner's OAuth token ring on the owner's phone; the refresh token survives past 7 days; `calendar.app.created` is enough. | Without phone reminders the core goal fails, so stop and rethink. If only the narrow scope fails, use the full `calendar` scope. |
 | R6 | Routine facts (API trigger endpoint and token flow, run caps, branch restriction, hourly minimum, network setting) match the official docs; only third-party write-ups so far. | Adjust cap defaults, trigger code and setup steps to the official behaviour. |

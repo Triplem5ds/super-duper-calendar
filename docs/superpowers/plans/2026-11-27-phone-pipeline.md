@@ -535,7 +535,9 @@ Commands:
 
 Permissions: `contents: write`.
 
-`mirror.yml` (data repo):
+> **Changed 2026-11-27 (R3 failed):** the routine can push to the data repo's `.github/`, and GitHub path push rules exist only for organization repos. So `mirror.yml` and the Google secrets moved to a separate private repo, `calendar-mirror`, which the routine's tasks are never given. Template: `mirrorrepo/.github/workflows/mirror.yml`. Differences from the description below: it triggers on `workflow_dispatch` and `schedule` only; it checks out the data repo into `data/` with `repository:`, `ref: main`, `ssh-key: ${{ secrets.DATA_DEPLOY_KEY }}` (a read-only deploy key on the data repo) and `persist-credentials: false`; and the previous commit goes to `prev/`. The data repo gets `datarepo/.github/workflows/notify-mirror.yml` instead, which on every push to `main` runs `gh workflow run mirror.yml -R <owner>/calendar-mirror` with the secret `MIRROR_DISPATCH_TOKEN` (fine-grained, mirror repo only, "Actions: read and write").
+
+`mirror.yml` (originally the data repo, now `calendar-mirror`):
 - Triggers: `push: branches: [main]`, `schedule: - cron: '0 3 * * *'` (05:00 Cairo in winter), `workflow_dispatch`.
 - Concurrency: `concurrency: {group: mirror, cancel-in-progress: false}`. GitHub keeps one run going and one queued, and a newer queued run replaces an older one, which matches the spec.
 - Permissions: `contents: read`.
@@ -582,9 +584,9 @@ Permissions: `contents: write`.
 - [ ] **Step 3: Commit** `feat: release workflow, data repo template and ROUTINE.md`.
 - [ ] **Step 4: Publish v0.1.0.** Push the code repo to GitHub, then run `git tag v0.1.0 && git push --tags`. Expected: the release has both assets. Copy the checksum from `syncer-linux-amd64.sha256`.
 - [ ] **Step 5: Populate the data repo.**
-  1. Copy `datarepo/` into the data repo.
-  2. Fill in `SYNCER_VERSION`, `SYNCER_SHA256` and `CODE_REPO` in `mirror.yml`.
-  3. Add the repo secrets printed in Task 10 Step 6. Add `CODE_REPO_TOKEN` (a fine-grained, read-only "Contents" token for the code repo) only if the code repo is private.
+  1. Copy `datarepo/` into the data repo and `mirrorrepo/` into `calendar-mirror`.
+  2. Fill in `DATA_REPO`, `SYNCER_VERSION`, `SYNCER_SHA256` and `CODE_REPO` in `mirror.yml`, and `MIRROR_REPO` in `notify-mirror.yml`.
+  3. Add the deploy key (public half on the data repo, read-only; private half as `DATA_DEPLOY_KEY` in `calendar-mirror`), the Google secrets printed in Task 10 Step 6 **to `calendar-mirror`**, and `MIRROR_DISPATCH_TOKEN` to the data repo. Add `CODE_REPO_TOKEN` (a fine-grained, read-only "Contents" token for the code repo) only if the code repo is private.
   4. Commit and push to `main` following the pushing rule.
 
   Expected: the `mirror` workflow run is green and prints `inserted=0 updated=0 deleted=0 unchanged=0`.
