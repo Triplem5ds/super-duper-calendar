@@ -21,10 +21,10 @@ func (e FileError) Error() string { return e.Path + ": " + e.Err.Error() }
 
 // Snapshot is everything in the data repo that the merge and validation need.
 type Snapshot struct {
-	SchemaVersion string                    // trimmed contents of schema_version; "" if missing
-	Requests      map[string][]byte         // job ID → raw request file bytes
-	Jobs          map[string]model.Job      // job ID (from file name) → job
-	Events        map[string][]model.Event  // job ID (from file name) → events
+	SchemaVersion string                   // trimmed contents of schema_version; "" if missing
+	Requests      map[string][]byte        // job ID → raw request file bytes
+	Jobs          map[string]model.Job     // job ID (from file name) → job
+	Events        map[string][]model.Event // job ID (from file name) → events
 	Manual        []model.Event
 	Overrides     map[string]model.Override // key: event ID
 	Cancelled     []string
