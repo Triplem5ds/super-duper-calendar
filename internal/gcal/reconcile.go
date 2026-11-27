@@ -12,6 +12,7 @@ import (
 // API is the part of the Google Calendar API the syncer uses. Every call names
 // the calendar explicitly; the syncer only ever passes the mirror calendar ID.
 type API interface {
+	Summary(ctx context.Context, calID string) (string, error)         // the calendar's name
 	List(ctx context.Context, calID string) ([]*calendar.Event, error) // all events, all pages
 	Insert(ctx context.Context, calID string, ev *calendar.Event) error
 	Update(ctx context.Context, calID, googleID string, ev *calendar.Event) error
@@ -51,9 +52,23 @@ func Reconcile(ctx context.Context, api API, calID string, desired []merge.Item)
 		return res, fmt.Errorf("list mirror calendar: %w", err)
 	}
 
+	// Exceptions are single occurrences changed in Google (e.g. edited on the
+	// phone). They carry the master's sdc_id, so they are kept apart: they never
+	// count as the match for an ID, and a master that has them is recreated,
+	// which overwrites the Google-side edit as the spec requires.
+	exceptions := map[string][]string{} // master Google ID → exception Google IDs
+	var masters []*calendar.Event
+	for _, e := range existing {
+		if e.RecurringEventId != "" {
+			exceptions[e.RecurringEventId] = append(exceptions[e.RecurringEventId], e.Id)
+			continue
+		}
+		masters = append(masters, e)
+	}
+
 	have := map[string]*calendar.Event{}
 	var stale []string
-	for _, e := range existing {
+	for _, e := range masters {
 		id := ""
 		if e.ExtendedProperties != nil {
 			id = e.ExtendedProperties.Private[PropID]
@@ -67,9 +82,22 @@ func Reconcile(ctx context.Context, api API, calID string, desired []merge.Item)
 		have[id] = e
 	}
 
-	for _, gid := range stale {
+	deleteSeries := func(gid string) error {
+		for _, x := range exceptions[gid] {
+			if err := api.Delete(ctx, calID, x); err != nil {
+				return fmt.Errorf("delete %s: %w", x, err)
+			}
+		}
+		delete(exceptions, gid)
 		if err := api.Delete(ctx, calID, gid); err != nil {
-			return res, fmt.Errorf("delete %s: %w", gid, err)
+			return fmt.Errorf("delete %s: %w", gid, err)
+		}
+		return nil
+	}
+
+	for _, gid := range stale {
+		if err := deleteSeries(gid); err != nil {
+			return res, err
 		}
 		res.Deleted++
 	}
@@ -83,6 +111,14 @@ func Reconcile(ctx context.Context, api API, calID string, desired []merge.Item)
 				return res, fmt.Errorf("insert %s: %w", id, err)
 			}
 			res.Inserted++
+		case len(exceptions[cur.Id]) > 0:
+			if err := deleteSeries(cur.Id); err != nil {
+				return res, err
+			}
+			if err := api.Insert(ctx, calID, g); err != nil {
+				return res, fmt.Errorf("insert %s: %w", id, err)
+			}
+			res.Updated++
 		case cur.ExtendedProperties.Private[PropHash] != g.ExtendedProperties.Private[PropHash]:
 			if err := api.Update(ctx, calID, cur.Id, g); err != nil {
 				return res, fmt.Errorf("update %s: %w", id, err)
@@ -90,6 +126,15 @@ func Reconcile(ctx context.Context, api API, calID string, desired []merge.Item)
 			res.Updated++
 		default:
 			res.Unchanged++
+		}
+	}
+
+	// Exceptions whose master is gone or was never ours.
+	for master, xs := range exceptions {
+		for _, x := range xs {
+			if err := api.Delete(ctx, calID, x); err != nil {
+				return res, fmt.Errorf("delete %s (occurrence of %s): %w", x, master, err)
+			}
 		}
 	}
 	return res, nil

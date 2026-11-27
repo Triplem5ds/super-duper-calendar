@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -80,5 +81,23 @@ func TestLoadIgnoresUnrelatedFiles(t *testing.T) {
 	}
 	if len(s.Events) != 0 || len(s.FileErrors) != 0 {
 		t.Errorf("Events=%v FileErrors=%v, want none", s.Events, s.FileErrors)
+	}
+}
+
+func TestLoadRejectsUnknownEventFields(t *testing.T) {
+	s, err := Load(fstest.MapFS{
+		"manual.json":     file(`[{"id":"m1","job_id":"manual","title":"M","start":"2026-12-01T10:00:00+02:00","end":"2026-12-01T11:00:00+02:00","reminder":[5]}]`),
+		"events/j-1.json": file(`[{"id":"j-1:a","job_id":"j-1","title":"A","start":"2026-12-01T10:00:00+02:00","end":"2026-12-01T11:00:00+02:00","rule":"FREQ=DAILY"}]`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.FileErrors) != 2 {
+		t.Fatalf("FileErrors = %v, want 2 (a typo'd field must not be silently ignored)", s.FileErrors)
+	}
+	for _, fe := range s.FileErrors {
+		if !strings.Contains(fe.Err.Error(), "unknown field") {
+			t.Errorf("%s: %v, want an unknown-field error", fe.Path, fe.Err)
+		}
 	}
 }

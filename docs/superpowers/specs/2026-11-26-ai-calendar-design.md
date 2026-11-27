@@ -235,8 +235,8 @@ Look for: a confirmed GTA 6 release date.
 Sources: web search, trusting only official Rockstar announcements.
 source-key: `buy-day` (one event only).
 Horizon: until release day. Cadence: weekly.
-Output: an all-day event "Buy GTA 6" on release day with a 09:00 reminder. Keep
-watching until release day (dates slip), then mark done.
+Output: a timed event "Buy GTA 6" at 09:00-09:15 on release day, reminder at
+start. Keep watching until release day (dates slip), then mark done.
 ```
 
 - **The interpretation is the job's own rulebook.** Nothing in the code or in
@@ -490,9 +490,9 @@ Later, mobile = host the same MCP server remotely against the same data repo (se
 - Git library vs shelling out to `git`.
 - Whether the syncer expands far-future recurrences or relies on Google recurrence
   (Google recurrence preferred).
-- How an all-day event with a time-of-day reminder (e.g. "Buy GTA 6", 09:00) is
-  represented in Google, where all-day reminders count back from midnight; making
-  such events timed is an acceptable fallback.
+- (Decided in Plan 1: an item that needs a reminder at a time of day is written as
+  a timed event at that time, because all-day reminders in Google count back from
+  midnight.)
 - Calendar UI component choice and visual design.
 - Exact routine prompt wording; daily run time.
 - Autostart mechanism; packaging.

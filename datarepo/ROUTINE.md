@@ -140,5 +140,9 @@ Use calendar dates in Africa/Cairo. A job is due when it is new or edited, or:
 - Recurring events set `rrule` (RFC 5545, e.g. `"FREQ=DAILY"`) and `tz` (e.g.
   `"Africa/Cairo"`); `start`/`end` give the first occurrence.
 - `reminders` are minutes before start: at most 5, each at most 40320.
+- **A day-long item that needs a reminder at a time of day** (e.g. "remind me at
+  9am on the day") is written as a **timed** event at that time (09:00-09:15)
+  with `"reminders": [0]`, not as an all-day event: phone reminders on all-day
+  events count back from midnight and would ring at the wrong time.
 - You may skip researching items whose ID appears in `cancelled.json`; the
   calendar hides them anyway.

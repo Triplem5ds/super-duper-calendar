@@ -246,3 +246,53 @@ func TestReportString(t *testing.T) {
 		t.Errorf("String = %q", got)
 	}
 }
+
+// Final review fixes.
+
+func timingOverride(start, end string, rrule, tz any) model.Override {
+	return model.Override{"start": raw(start), "end": raw(end), "all_day": raw(false), "rrule": raw(rrule), "tz": raw(tz)}
+}
+
+func TestValidateOverrideGarbageStart(t *testing.T) {
+	s := base()
+	s.Overrides["cf-x7q2:2"] = timingOverride("garbage", "2026-11-30T18:35:00+02:00", nil, nil)
+	wantOneError(t, Validate(s, nil, now), "overrides.json")
+}
+
+func TestValidateOverrideEndBeforeStart(t *testing.T) {
+	s := base()
+	s.Overrides["cf-x7q2:2"] = timingOverride("2026-11-30T18:00:00+02:00", "2026-11-30T17:00:00+02:00", nil, nil)
+	wantOneError(t, Validate(s, nil, now), "end must be after start")
+}
+
+func TestValidateOverrideRRuleWithoutTZ(t *testing.T) {
+	s := base()
+	s.Overrides["cf-x7q2:2"] = timingOverride("2026-11-30T16:35:00+02:00", "2026-11-30T18:35:00+02:00", "FREQ=DAILY", nil)
+	wantOneError(t, Validate(s, nil, now), "needs tz")
+}
+
+func TestValidateRRuleRejectsWhatGoogleRejects(t *testing.T) {
+	for _, rr := range []string{"DTSTART:20261101T095000;FREQ=DAILY", "FREQ=DAILY;COUNT=0", "FREQ=DAILY\nRRULE:FREQ=WEEKLY"} {
+		s := base()
+		s.Manual[0].RRule = str(rr)
+		r := Validate(s, nil, now)
+		if count(r, Error) != 1 || !strings.Contains(r.String(), "rrule") {
+			t.Errorf("rrule %q: want one rrule error, got:\n%s", rr, r)
+		}
+	}
+}
+
+func TestValidateJobFrontMatter(t *testing.T) {
+	for name, j := range map[string]model.Job{
+		"bad cadence": {ID: "cf-x7q2", Status: "active", Cadence: "Daily"},
+		"bad status":  {ID: "cf-x7q2", Status: "running", Cadence: "daily"},
+		"id mismatch": {ID: "other", Status: "active", Cadence: "daily"},
+	} {
+		s := base()
+		s.Jobs["cf-x7q2"] = j
+		r := Validate(s, nil, now)
+		if count(r, Error) != 1 || !strings.Contains(r.String(), "jobs/cf-x7q2.md") {
+			t.Errorf("%s: want one error on jobs/cf-x7q2.md, got:\n%s", name, r)
+		}
+	}
+}

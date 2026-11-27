@@ -2,6 +2,7 @@
 package repo
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -67,8 +68,8 @@ func Load(fsys fs.FS) (*Snapshot, error) {
 		return nil, err
 	}
 	err = eachFile(fsys, "events/*.json", func(p string, b []byte) {
-		var evs []model.Event
-		if err := json.Unmarshal(b, &evs); err != nil {
+		evs, err := decodeEvents(b)
+		if err != nil {
 			s.FileErrors = append(s.FileErrors, FileError{p, err})
 			return
 		}
@@ -78,8 +79,14 @@ func Load(fsys fs.FS) (*Snapshot, error) {
 		return nil, err
 	}
 
-	if err := decodeOptional(fsys, "manual.json", &s.Manual, s); err != nil {
+	if b, ok, err := readOptional(fsys, "manual.json"); err != nil {
 		return nil, err
+	} else if ok {
+		if evs, err := decodeEvents(b); err != nil {
+			s.FileErrors = append(s.FileErrors, FileError{"manual.json", err})
+		} else {
+			s.Manual = evs
+		}
 	}
 	if err := decodeOptional(fsys, "overrides.json", &s.Overrides, s); err != nil {
 		return nil, err
@@ -91,6 +98,18 @@ func Load(fsys fs.FS) (*Snapshot, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// decodeEvents decodes an event array, rejecting unknown fields so that a typo
+// such as "reminder" for "reminders" is an error instead of a silent no-op.
+func decodeEvents(b []byte) ([]model.Event, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var evs []model.Event
+	if err := dec.Decode(&evs); err != nil {
+		return nil, err
+	}
+	return evs, nil
 }
 
 func jobID(p string) string {

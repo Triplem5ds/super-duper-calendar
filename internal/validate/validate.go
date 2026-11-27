@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,6 +107,11 @@ func Validate(cur, prev *repo.Snapshot, now time.Time) Report {
 	for _, id := range sortedKeys(cur.Overrides) {
 		v.override(id, cur.Overrides[id])
 	}
+	v.overridden(cur)
+
+	for _, id := range sortedKeys(cur.Jobs) {
+		v.job(id, cur.Jobs[id])
+	}
 
 	if prev != nil {
 		v.history(cur, prev, now)
@@ -120,13 +126,17 @@ func (v *validator) add(sev Severity, file, id, msg string) {
 	v.issues = append(v.issues, Issue{Severity: sev, File: file, EventID: id, Msg: msg})
 }
 
+// event checks one event. seen tracks IDs for the duplicate check; pass nil to
+// skip it (used for events as they look after overrides).
 func (v *validator) event(file string, e model.Event, seen map[string]bool) {
-	if e.ID == "" {
-		v.add(Error, file, "", "event with empty id")
-	} else if seen[e.ID] {
-		v.add(Error, file, e.ID, "duplicate id")
+	if seen != nil {
+		if e.ID == "" {
+			v.add(Error, file, "", "event with empty id")
+		} else if seen[e.ID] {
+			v.add(Error, file, e.ID, "duplicate id")
+		}
+		seen[e.ID] = true
 	}
-	seen[e.ID] = true
 
 	if strings.TrimSpace(e.Title) == "" {
 		v.add(Error, file, e.ID, "title is empty")
@@ -151,7 +161,9 @@ func (v *validator) event(file string, e model.Event, seen map[string]bool) {
 		if e.TZ == nil {
 			v.add(Error, file, e.ID, "a recurring event (rrule) needs tz")
 		}
-		if _, err := rrule.StrToROption(*e.RRule); err != nil {
+		if msg := rruleProblem(*e.RRule); msg != "" {
+			v.add(Error, file, e.ID, fmt.Sprintf("invalid rrule %q: %s", *e.RRule, msg))
+		} else if _, err := rrule.StrToROption(*e.RRule); err != nil {
 			v.add(Error, file, e.ID, fmt.Sprintf("invalid rrule %q: %v", *e.RRule, err))
 		}
 	}
@@ -169,6 +181,62 @@ func (v *validator) event(file string, e model.Event, seen map[string]bool) {
 	}
 	if len(e.Reminders) > maxReminders {
 		v.add(Warning, file, e.ID, fmt.Sprintf("%d reminders; the mirror keeps the first %d", len(e.Reminders), maxReminders))
+	}
+}
+
+// rruleProblem rejects rules that the rrule library accepts but Google Calendar
+// rejects mid-sync: several lines, a DTSTART part, or a COUNT below 1.
+func rruleProblem(rule string) string {
+	if strings.ContainsAny(rule, "\r\n") {
+		return "must be a single RRULE line"
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(rule, "RRULE:"), ";") {
+		key, val, _ := strings.Cut(strings.TrimSpace(part), "=")
+		key = strings.ToUpper(key)
+		if strings.HasPrefix(key, "DTSTART") {
+			return "must not contain DTSTART (the event's start is the first occurrence)"
+		}
+		if key == "COUNT" {
+			if n, err := strconv.Atoi(val); err != nil || n < 1 {
+				return "COUNT must be 1 or more"
+			}
+		}
+	}
+	return ""
+}
+
+// overridden checks Claude events as they look after their override is
+// applied, so an override can't produce an event Google rejects mid-sync.
+// Events that are already invalid on their own are reported once, not twice.
+func (v *validator) overridden(cur *repo.Snapshot) {
+	bad := map[string]bool{}
+	for _, i := range v.issues {
+		if i.Severity == Error && i.EventID != "" {
+			bad[i.EventID] = true
+		}
+	}
+	for _, it := range merge.View(cur) {
+		if _, ok := cur.Overrides[it.ID]; !ok || it.JobID == model.ManualJobID || bad[it.ID] {
+			continue
+		}
+		v.event("overrides.json", it.Event, nil)
+	}
+}
+
+func (v *validator) job(id string, j model.Job) {
+	file := "jobs/" + id + ".md"
+	if j.ID != id {
+		v.add(Error, file, "", fmt.Sprintf("id %q does not match the file name", j.ID))
+	}
+	switch j.Status {
+	case model.StatusActive, model.StatusDone, model.StatusFailed:
+	default:
+		v.add(Error, file, "", fmt.Sprintf("status %q must be active, done or failed", j.Status))
+	}
+	switch j.Cadence {
+	case model.CadenceDaily, model.CadenceWeekly, model.CadenceOnce:
+	default:
+		v.add(Error, file, "", fmt.Sprintf("cadence %q must be daily, weekly or once", j.Cadence))
 	}
 }
 

@@ -19,8 +19,15 @@ var now = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 type fakeAPI struct {
 	events  []*calendar.Event
 	inserts int
+	summary string
 }
 
+func (f *fakeAPI) Summary(context.Context, string) (string, error) {
+	if f.summary == "" {
+		return gcal.MirrorCalendarName, nil
+	}
+	return f.summary, nil
+}
 func (f *fakeAPI) List(context.Context, string) ([]*calendar.Event, error) { return f.events, nil }
 func (f *fakeAPI) Insert(_ context.Context, _ string, ev *calendar.Event) error {
 	f.inserts++
@@ -32,7 +39,7 @@ func (f *fakeAPI) Delete(context.Context, string, string) error                 
 
 var fullEnv = map[string]string{
 	"GOOGLE_CLIENT_ID": "id", "GOOGLE_CLIENT_SECRET": "secret",
-	"GOOGLE_REFRESH_TOKEN": "token", "MIRROR_CALENDAR_ID": "mirror",
+	"GOOGLE_REFRESH_TOKEN": "token", "MIRROR_CALENDAR_ID": "abc@group.calendar.google.com",
 }
 
 type result struct {
@@ -146,5 +153,17 @@ func TestVersionCommand(t *testing.T) {
 	r := runWith(t, nil, "version")
 	if r.code != 0 || strings.TrimSpace(r.stdout) != "dev" {
 		t.Errorf("exit %d, stdout=%q", r.code, r.stdout)
+	}
+}
+
+func TestSyncRefusesNonMirrorCalendar(t *testing.T) {
+	env := map[string]string{}
+	for k, v := range fullEnv {
+		env[k] = v
+	}
+	env["MIRROR_CALENDAR_ID"] = "primary"
+	r := runWith(t, env, "sync", "-data", "testdata/valid")
+	if r.code != 1 || r.api.inserts != 0 {
+		t.Errorf("exit %d, inserts %d: must refuse to touch the primary calendar", r.code, r.api.inserts)
 	}
 }

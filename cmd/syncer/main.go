@@ -97,7 +97,12 @@ func run(ctx context.Context, args []string, getenv func(string) string,
 			fmt.Fprintf(stderr, "google client: %v\n", err)
 			return exitFail
 		}
-		res, err := gcal.Reconcile(ctx, api, getenv("MIRROR_CALENDAR_ID"), merge.View(cur))
+		calID := getenv("MIRROR_CALENDAR_ID")
+		if err := gcal.CheckMirror(ctx, api, calID); err != nil {
+			fmt.Fprintf(stderr, "sync: %v\n", err)
+			return exitFail
+		}
+		res, err := gcal.Reconcile(ctx, api, calID, merge.View(cur))
 		for _, w := range res.Warnings {
 			fmt.Fprintln(stdout, "WARNING "+w)
 		}

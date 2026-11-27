@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -56,9 +58,40 @@ func CreateMirrorCalendar(ctx context.Context, client *http.Client, tz string) (
 	return c.Id, nil
 }
 
+// CheckMirror refuses to sync into anything but the dedicated mirror calendar:
+// the ID must be a secondary calendar (never "primary" or the owner's address)
+// and the calendar must be named MirrorCalendarName. This is the in-code
+// "dedicated calendar only" rule the spec requires if the OAuth scope is ever
+// widened to the full calendar scope.
+func CheckMirror(ctx context.Context, api API, calID string) error {
+	if calID == "" || calID == "primary" || !strings.HasSuffix(calID, "@group.calendar.google.com") {
+		return fmt.Errorf("MIRROR_CALENDAR_ID %q is not a secondary calendar; refusing to sync", calID)
+	}
+	name, err := api.Summary(ctx, calID)
+	if err != nil {
+		return fmt.Errorf("read mirror calendar: %w", err)
+	}
+	if name != MirrorCalendarName {
+		return fmt.Errorf("calendar %q is named %q, not %q; refusing to sync", calID, name, MirrorCalendarName)
+	}
+	return nil
+}
+
 type service struct {
 	svc   *calendar.Service
 	sleep func(time.Duration)
+}
+
+func (s *service) Summary(ctx context.Context, calID string) (string, error) {
+	var name string
+	err := withRetry(func() error {
+		c, err := s.svc.Calendars.Get(calID).Context(ctx).Do()
+		if err == nil {
+			name = c.Summary
+		}
+		return err
+	}, s.sleep)
+	return name, err
 }
 
 func (s *service) List(ctx context.Context, calID string) ([]*calendar.Event, error) {
@@ -107,11 +140,15 @@ func (s *service) Delete(ctx context.Context, calID, googleID string) error {
 	return err
 }
 
-const maxAttempts = 5
+const (
+	maxAttempts = 7                // waits 1+2+4+8+16+32 = 63s in total, past a per-minute quota window
+	maxWait     = 64 * time.Second // cap on a server-sent Retry-After
+)
 
 // withRetry runs fn up to maxAttempts times while Google reports a rate limit
-// (429, or 403 with reason rateLimitExceeded / userRateLimitExceeded), sleeping
-// 1s, 2s, 4s, 8s between attempts. Other errors return at once.
+// (429, or 403 with reason rateLimitExceeded / userRateLimitExceeded). Between
+// attempts it sleeps for the server's Retry-After (capped at maxWait) or else
+// 1s, 2s, 4s, ... Other errors return at once.
 func withRetry(fn func() error, sleep func(time.Duration)) error {
 	wait := time.Second
 	var err error
@@ -120,11 +157,27 @@ func withRetry(fn func() error, sleep func(time.Duration)) error {
 			return err
 		}
 		if attempt < maxAttempts {
-			sleep(wait)
+			d := wait
+			if ra, ok := retryAfter(err); ok {
+				d = min(ra, maxWait)
+			}
+			sleep(d)
 			wait *= 2
 		}
 	}
 	return fmt.Errorf("still rate-limited after %d attempts: %w", maxAttempts, err)
+}
+
+func retryAfter(err error) (time.Duration, bool) {
+	var ge *googleapi.Error
+	if !errors.As(err, &ge) || ge.Header == nil {
+		return 0, false
+	}
+	secs, convErr := strconv.Atoi(ge.Header.Get("Retry-After"))
+	if convErr != nil || secs < 0 {
+		return 0, false
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 func isRateLimit(err error) bool {

@@ -2,6 +2,7 @@ package gcal
 
 import (
 	"errors"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -30,17 +31,17 @@ func TestWithRetryRetriesRateLimit(t *testing.T) {
 	}
 }
 
-func TestWithRetryGivesUpAfterFive(t *testing.T) {
+func TestWithRetryGivesUpAfterSeven(t *testing.T) {
 	calls := 0
 	err := withRetry(func() error {
 		calls++
 		return &googleapi.Error{Code: 429}
 	}, func(time.Duration) {})
 	if err == nil {
-		t.Fatal("want error after 5 attempts")
+		t.Fatal("want error after 7 attempts")
 	}
-	if calls != 5 {
-		t.Errorf("calls = %d, want 5", calls)
+	if calls != 7 { // waits 1+2+4+8+16+32 = 63s, enough for a per-minute quota to reset
+		t.Errorf("calls = %d, want 7", calls)
 	}
 }
 
@@ -74,5 +75,35 @@ func TestIsGone(t *testing.T) {
 	}
 	if isGone(&googleapi.Error{Code: 500}) || isGone(nil) {
 		t.Error("500 and nil are not gone")
+	}
+}
+
+func TestWithRetryHonoursRetryAfter(t *testing.T) {
+	calls := 0
+	var slept []time.Duration
+	_ = withRetry(func() error {
+		calls++
+		if calls == 1 {
+			return &googleapi.Error{Code: 429, Header: http.Header{"Retry-After": []string{"20"}}}
+		}
+		return nil
+	}, func(d time.Duration) { slept = append(slept, d) })
+	if !reflect.DeepEqual(slept, []time.Duration{20 * time.Second}) {
+		t.Errorf("slept = %v, want [20s]", slept)
+	}
+}
+
+func TestWithRetryCapsRetryAfter(t *testing.T) {
+	var slept []time.Duration
+	calls := 0
+	_ = withRetry(func() error {
+		calls++
+		if calls == 1 {
+			return &googleapi.Error{Code: 429, Header: http.Header{"Retry-After": []string{"3600"}}}
+		}
+		return nil
+	}, func(d time.Duration) { slept = append(slept, d) })
+	if !reflect.DeepEqual(slept, []time.Duration{64 * time.Second}) {
+		t.Errorf("slept = %v, want [64s]", slept)
 	}
 }
