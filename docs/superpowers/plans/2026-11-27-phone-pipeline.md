@@ -510,7 +510,7 @@ Commands:
 - [ ] **Step 4: Run** `go test ./...`. Expect all PASS. Run `go vet ./...` and expect no output.
 - [ ] **Step 5: Commit** `feat(syncer): validate, sync, stale and setup commands`.
 - [ ] **Step 6: Manual setup check (R5, scope part).**
-  1. In the owner's Google Cloud project, enable the Calendar API, create a Desktop OAuth client, and set publishing status to **Production**.
+  1. In the owner's Google Cloud project, create a Desktop OAuth client, set the consent screen's publishing status to **Production**, and switch on the Calendar API for the project. The switch isn't a separate login and gives no access: the syncer acts only as the owner, through the OAuth refresh token. Without it, Google refuses every OAuth call with `403 accessNotConfigured`.
   2. Run `go run ./cmd/syncer setup -client-id ... -client-secret ...`.
 
   Expected: a consent screen asking only for "secondary calendars" access, then printed `GOOGLE_REFRESH_TOKEN` and `MIRROR_CALENDAR_ID`, and a "Super Duper" calendar visible in Google Calendar. If the consent or calendar creation fails under `calendar.app.created`, set `Scope` to `https://www.googleapis.com/auth/calendar` and record R5 (scope) as fail in the risk log.
