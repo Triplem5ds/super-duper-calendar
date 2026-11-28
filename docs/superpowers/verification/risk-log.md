@@ -44,6 +44,24 @@ during a run. The routine must be a Claude Code task with the data repo attached
   by pushing a workflow to the data repo. That token can only start or cancel
   mirror runs, which run the mirror repo's own code.
 
+## R4: pushes made by the routine start the sync
+
+- Result: **partial** (the chain works; a push by the routine itself is not yet tested)
+- Date: 2026-11-28
+- Evidence: push `189bc6a` to the data repo (made from this machine as the
+  owner) ran `notify-mirror` (run `46131959756`, success after the token fix),
+  which started mirror run `46135803096` (`workflow_dispatch`). Checkout through
+  the deploy key, the previous-commit worktree and the syncer checksum all
+  passed; it stopped at `missing environment variable GOOGLE_CLIENT_ID`, as
+  expected before the Google secrets exist.
+- Deployed secret name: the dispatch token is stored as `CALTOKEN` in the data
+  repo (the template's `MIRROR_DISPATCH_TOKEN` was renamed at deploy time).
+- Setup slips seen: `gh secret set` run through Claude Code's `!` cannot prompt,
+  so it saved an empty value; a token without access to the mirror repo gets
+  `HTTP 404: workflow mirror.yml not found`.
+- Still open: confirm with the routine's first real run, which pushes as the
+  owner too and so should start the chain the same way.
+
 ## R6: routine facts match the official behaviour
 
 - Result: **partial**
