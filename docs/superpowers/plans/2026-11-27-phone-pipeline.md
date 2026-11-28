@@ -12,6 +12,8 @@
 5. `health`: flags stale jobs.
 6. `gcal`: maps events to Google and reconciles the mirror.
 
+> **Changed 2026-11-28 (CalDAV):** the owner chose not to use a Google Cloud project. `gcal` now talks CalDAV to `https://www.google.com/calendar/dav/` with the Gmail address and an app password (secrets `GOOGLE_EMAIL`, `GOOGLE_APP_PASSWORD`, `MIRROR_CALENDAR_ID`). `ToGoogle`/`mapping.go` became `ToICal`/`ical.go`; the API is `Summary`, `List`, `Put`, `Delete`; `syncer setup` and the `oauth2`/`google.golang.org/api` dependencies are gone. Task 9's OAuth parts and Task 10 Step 6 are superseded; see the notes there. Released as `v0.2.0`.
+
 `cmd/syncer` wires them into a CLI. The data repo's GitHub Actions workflow downloads a pinned `syncer` release and runs it on every push and once a day. Plan 2 (the Wails desktop app, git sync, MCP server and notifier) reuses `model`, `repo`, `merge` and `validate` unchanged.
 
 **Tech Stack:**
@@ -509,7 +511,7 @@ Commands:
 - [ ] **Step 3: Implement** `run` and `main` (`os.Exit(run(context.Background(), os.Args[1:], os.Getenv, realNewAPI, os.Stdout, os.Stderr, time.Now()))`).
 - [ ] **Step 4: Run** `go test ./...`. Expect all PASS. Run `go vet ./...` and expect no output.
 - [ ] **Step 5: Commit** `feat(syncer): validate, sync, stale and setup commands`.
-- [ ] **Step 6: Manual setup check (R5, scope part).**
+- [ ] **Step 6: Manual setup check (R5, scope part).** *Superseded 2026-11-28 by CalDAV:* the owner creates a secondary calendar named "Super Duper" by hand in Google Calendar and an app password at myaccount.google.com/apppasswords. Expected: a `PROPFIND` on `https://www.google.com/calendar/dav/<calendar id>/events/` with the app password answers `207` and the name "Super Duper". Done 2026-11-28 (see the risk log). The original OAuth step follows for the record.
   1. In the owner's Google Cloud project, create a Desktop OAuth client, set the consent screen's publishing status to **Production**, and switch on the Calendar API for the project. The switch isn't a separate login and gives no access: the syncer acts only as the owner, through the OAuth refresh token. Without it, Google refuses every OAuth call with `403 accessNotConfigured`.
   2. Run `go run ./cmd/syncer setup -client-id ... -client-secret ...`.
 
@@ -550,7 +552,7 @@ Permissions: `contents: write`.
   2. `if git rev-parse -q --verify HEAD~1; then git worktree add ../prev HEAD~1; fi`
   3. `gh release download "$SYNCER_VERSION" -R "$CODE_REPO" -p syncer-linux-amd64`, with `GH_TOKEN: ${{ secrets.CODE_REPO_TOKEN || github.token }}`.
   4. `echo "$SYNCER_SHA256  syncer-linux-amd64" | sha256sum -c` and `chmod +x`.
-  5. `./syncer-linux-amd64 sync -data . $( [ -d ../prev ] && echo -prev ../prev )`, with env from the secrets `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `MIRROR_CALENDAR_ID`.
+  5. `./syncer-linux-amd64 sync -data . $( [ -d ../prev ] && echo -prev ../prev )`, with env from the secrets `GOOGLE_EMAIL`, `GOOGLE_APP_PASSWORD`, `MIRROR_CALENDAR_ID` (was the three OAuth secrets before 2026-11-28).
   6. `if: github.event_name == 'schedule'`: `./syncer-linux-amd64 stale -data .`
 
 `ROUTINE.md` must contain these sections, written as direct instructions to the routine (exact wording is the builder's call; the rules are fixed by the spec):
@@ -586,7 +588,7 @@ Permissions: `contents: write`.
 - [ ] **Step 5: Populate the data repo.**
   1. Copy `datarepo/` into the data repo and `mirrorrepo/` into `calendar-mirror`.
   2. Fill in `DATA_REPO`, `SYNCER_VERSION`, `SYNCER_SHA256` and `CODE_REPO` in `mirror.yml`, and `MIRROR_REPO` in `notify-mirror.yml`.
-  3. Add the deploy key (public half on the data repo, read-only; private half as `DATA_DEPLOY_KEY` in `calendar-mirror`), the Google secrets printed in Task 10 Step 6 **to `calendar-mirror`**, and `MIRROR_DISPATCH_TOKEN` to the data repo. Add `CODE_REPO_TOKEN` (a fine-grained, read-only "Contents" token for the code repo) only if the code repo is private.
+  3. Add the deploy key (public half on the data repo, read-only; private half as `DATA_DEPLOY_KEY` in `calendar-mirror`), the Google secrets `GOOGLE_EMAIL`, `GOOGLE_APP_PASSWORD` and `MIRROR_CALENDAR_ID` **to `calendar-mirror`**, and `MIRROR_DISPATCH_TOKEN` to the data repo. Add `CODE_REPO_TOKEN` (a fine-grained, read-only "Contents" token for the code repo) only if the code repo is private.
   4. Commit and push to `main` following the pushing rule.
 
   Expected: the `mirror` workflow run is green and prints `inserted=0 updated=0 deleted=0 unchanged=0`.
@@ -622,7 +624,7 @@ The owner does this manually and records each result in `risk-log.md` under "Acc
 - [ ] **Step 5b: Phone edits are overwritten.** On the phone, change one occurrence of the recurring event from Step 2 (for example its time), then push any change to the data repo. Expected: after the run, the series is intact and that occurrence is back to the data repo's version.
 - [ ] **Step 5c: Bulk first sync.** Add about 100 throwaway manual events at once and push. Expected: the run finishes green (rate-limit retries may slow it down). Then remove them and push. Expected: they disappear from the phone.
 - [ ] **Step 6: Stale alert.** Disable the routine's schedule for 2 days. Expected: a `schedule` run of `mirror` fails, and GitHub notifies the owner by email or in the GitHub mobile app. Re-enable the schedule.
-- [ ] **Step 7: Token lifetime (R5).** Record today's date. On or after 2026-12-05, check that a `mirror` run still succeeds, which means the refresh token survived past 7 days. Record the result.
+- [ ] **Step 7: Login lifetime (R5).** Record today's date. On or after 2026-12-05, check that a `mirror` run still succeeds, which means the app-password login still works after a week. Record the result.
 - [ ] **Step 8: Commit** `docs: record end-to-end acceptance and R5`.
 
 ---

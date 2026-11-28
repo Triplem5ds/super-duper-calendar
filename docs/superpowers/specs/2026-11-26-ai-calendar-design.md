@@ -97,12 +97,14 @@ decides them per job from the request (see "Jobs").
   **full outbound access**, because jobs can target arbitrary sites (web search for
   GTA 6). Prompt-injection risk is handled by limiting what the routine's
   credentials can change, not by limiting its network (see "Risks & mitigations").
-- Google Calendar API: per-event reminder overrides apply to the authenticated
-  user only, so the syncer must act as the owner's own Google account (OAuth
-  refresh token), not a service account. The owner's Google Cloud project must be
-  in "production" publishing status (unverified is fine for one user); in
-  "testing" status refresh tokens expire after 7 days. At most 5 reminder
-  overrides per event, each at most 4 weeks before start.
+- Google Calendar over CalDAV: the syncer logs in to Google's CalDAV endpoint
+  (`https://www.google.com/calendar/dav/`) as the owner, with the Gmail address and
+  an app password (needs 2-Step Verification). No Google Cloud project, OAuth
+  client or refresh token. Reminders are `VALARM`s in each event and ring for the
+  owner. The syncer keeps at most 5 reminders per event, each at most 4 weeks
+  before start. An app password opens the whole Google account, not only the
+  calendar (see "Risks & mitigations"). Changed 2026-11-28: the owner chose this
+  over the Calendar API to avoid a Google Cloud project.
 - GitHub Actions minutes on a private repo (free plan: 2,000/month). Estimate: about
   10 pushes a day plus one scheduled check, each run about 1 minute (it downloads a
   prebuilt binary; see "Google Calendar mirror"), so about 350 minutes a month.
@@ -437,32 +439,35 @@ older run.
   pinned version, by hand.
 - **One-way.** The syncer runs `validate` (stopping on errors), computes the merged
   view, lists every event in the dedicated mirror calendar, matches them to
-  Super Duper events by a private extended property holding the event ID, then
-  inserts, patches, and deletes so the mirror equals the merged view. It holds no
+  Super Duper events by iCalendar `UID` (derived from the event ID), then
+  creates and deletes so the mirror equals the merged view. A changed event is
+  deleted and created again: Google answers `409` to overwriting an event that
+  was once deleted and recreated. It holds no
   state of its own, so a failed run is fixed by the next one.
-- **Dedicated calendar only** ("Super Duper"), created once at setup; its ID is a
-  repo secret. Events in the owner's other calendars are never touched.
+- **Dedicated calendar only** ("Super Duper"), created once by hand in Google
+  Calendar; its ID is a repo secret. The syncer refuses any calendar that isn't a
+  secondary calendar named "Super Duper". Events in the owner's other calendars are never touched.
 - **Mapping:**
 
-  | Super Duper field | Google event |
+  | Super Duper field | iCalendar `VEVENT` |
   |---|---|
-  | `title` | `summary` |
-  | `start`, `end`, `all_day` | `start` / `end` (`date` for all-day, `dateTime` otherwise) |
-  | `rrule`, `tz` | `recurrence` with `start.timeZone` |
-  | `reminders` | popup reminder overrides, clipped to 5 and to 4 weeks (with a warning) |
-  | `url`, `notes` | `description` |
-  | `id` | private extended property |
-  | cancelled occurrence `<id>@<date>` | that instance cancelled |
+  | `title` | `SUMMARY` |
+  | `start`, `end`, `all_day` | `DTSTART` / `DTEND` (`VALUE=DATE` for all-day; `TZID` wall time when `tz` or `rrule` is set; UTC otherwise) |
+  | `rrule`, `tz` | `RRULE`, in the event's zone (default Africa/Cairo) |
+  | `reminders` | one `VALARM` each, clipped to 5 and to 4 weeks (with a warning) |
+  | `url`, `notes` | `DESCRIPTION` |
+  | `id` | `UID` (`sdc-<hash of id>@superduper`) and `X-SDC-ID`; `X-SDC-HASH` holds a hash of the content |
+  | cancelled occurrence `<id>@<date>` | `EXDATE` |
   | cancelled event | deleted from the mirror |
 
 - **Edits made in Google Calendar** are overwritten on the next sync (accepted; the
   app is the place to edit).
-- **Secrets** (repo secrets of the mirror repo, never the data repo): Google OAuth
-  client ID/secret, the owner's refresh token, mirror calendar ID. A one-time setup command (in the app or a CLI) runs the
-  OAuth flow with the narrowest scope that works (risk R5) and prints the values to
-  paste in.
+- **Secrets** (repo secrets of the mirror repo, never the data repo):
+  `GOOGLE_EMAIL`, `GOOGLE_APP_PASSWORD`, `MIRROR_CALENDAR_ID`. The owner creates
+  the app password at myaccount.google.com/apppasswords and loads it with
+  `gh secret set`; no setup command.
 - **Failure visibility:**
-  - A failed run (validation error, Google error, revoked token) is a failed
+  - A failed run (validation error, Google error, revoked app password) is a failed
     workflow run. GitHub's own failed-run notifications (email / GitHub mobile app)
     reach the owner with the laptop off.
   - The daily scheduled run fails when any active job's `last_run` is older than
@@ -518,11 +523,12 @@ Later, mobile = host the same MCP server remotely against the same data repo (se
 
   Accepted risk: an injected routine can still write bad events into its own
   files; `validate` limits the damage and git history allows reverting.
-- **Google token scope.** The refresh token can only touch what its scope allows.
-  Use `https://www.googleapis.com/auth/calendar.app.created` (secondary calendars
-  the app created) if it covers creating the mirror calendar and setting reminder
-  overrides (R5); otherwise the full `calendar` scope, with the
-  dedicated-calendar-only rule enforced in code.
+- **Google app password.** It opens the whole Google account (Gmail included),
+  so it lives only in the mirror repo, which the routine can't reach (R3). The
+  dedicated-calendar-only rule is enforced in code, and the syncer only ever
+  calls the mirror calendar's CalDAV path. Revoke it at
+  myaccount.google.com/apppasswords if it leaks. Accepted risk: Google could stop
+  accepting app passwords for CalDAV; the fallback is the Calendar API with OAuth.
 - **Local MCP server.** Bearer token and `Host`/`Origin` checks (see "Local MCP
   server"). `run_jobs_now` counts toward the trigger cap, so a misbehaving client
   can't exhaust the plan.
@@ -539,7 +545,7 @@ Later, mobile = host the same MCP server remotely against the same data repo (se
 | R2 | The routine can push to `main` of the data repo. | v1 blocked; revisit the data-flow design before building further. |
 | R3 | A workflow the routine pushes cannot reach the Google secrets. | Result 2026-11-27: the routine *can* push to `.github/`, and path push rules need an organization repo. Fix adopted: secrets and the sync workflow moved to a private mirror repo the routine can't reach (verified: clone refused). |
 | R4 | Pushes made by the routine trigger the syncer workflow. | The daily scheduled run still syncs once a day; the app can also trigger the workflow via the GitHub API after it sees a routine commit. |
-| R5 | Per-event reminders set through the API with the owner's OAuth token ring on the owner's phone; the refresh token survives past 7 days; `calendar.app.created` is enough. | Without phone reminders the core goal fails, so stop and rethink. If only the narrow scope fails, use the full `calendar` scope. |
+| R5 | Reminders written as `VALARM`s over CalDAV ring on the owner's phone, and the app-password login keeps working. (Was: OAuth scope and refresh-token lifetime; replaced 2026-11-28 by the CalDAV design.) | Without phone reminders the core goal fails, so stop and rethink. If app passwords stop working for CalDAV, move back to the Calendar API with OAuth. |
 | R6 | Routine facts (API trigger endpoint and token flow, run caps, branch restriction, hourly minimum, network setting) match the official docs; only third-party write-ups so far. | Adjust cap defaults, trigger code and setup steps to the official behaviour. |
 | R7 | The routine environment can run the `validate` binary (download from releases or build with Go). | Skip step 4 of the routine; the syncer and the app still run `validate`. |
 | R8 | The routine environment allows full outbound network access. | Allowlist the job sources the owner needs and note that new sites need a settings change. |

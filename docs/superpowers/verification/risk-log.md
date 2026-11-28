@@ -62,6 +62,34 @@ during a run. The routine must be a Claude Code task with the data repo attached
 - Still open: confirm with the routine's first real run, which pushes as the
   owner too and so should start the chain the same way.
 
+## R5: reminders and login over CalDAV (redesigned 2026-11-28)
+
+- Result: **partial** (login, writes and alarms pass; the phone ringing and the
+  login lasting a week are still to check in Task 12)
+- Date: 2026-11-28
+- Change: the owner chose not to use a Google Cloud project. The syncer now logs
+  in to `https://www.google.com/calendar/dav/` with the Gmail address and an app
+  password (the same method as the owner's anime syncer). The OAuth scope
+  question no longer applies.
+- Evidence (probes against the "Super Duper" calendar):
+  - `PROPFIND` on the primary and the calendar list: `207`; on the mirror
+    calendar: `207`, display name `Super Duper`.
+  - `PUT` a new event: `201`; Google stores it at `events/<UID>.ics` whatever
+    name it was sent to. `GET`: `200`; the custom `X-SDC-HASH` line is kept.
+  - `TZID=Africa/Cairo` without a `VTIMEZONE`, `RRULE`, `EXDATE` and two
+    `VALARM`s are all kept (Google adds its own `VTIMEZONE`).
+  - `REPORT` calendar-query returns every event with its `calendar-data`.
+  - Overwriting an event with `PUT`: `204`, **except** after that UID was deleted
+    and created again: then every overwrite answers `409` with an empty
+    `<D:error/>`. `DELETE` then `PUT` always works, so the syncer updates that way.
+  - `DELETE`: `204`; a second `DELETE`: `404`.
+- Evidence (syncer `v0.2.0` code, run locally against the real calendar with the
+  `cmd/syncer/testdata/valid` data): first sync `inserted=3`; same data
+  `unchanged=3`; one title changed `updated=1 unchanged=2`; changed again (the
+  `409` case) `updated=1`; job events removed `deleted=2 unchanged=1`.
+- Accepted risk: the app password opens the whole Google account. It is stored
+  only in `calendar-mirror` (out of the routine's reach, R3).
+
 ## R6: routine facts match the official behaviour
 
 - Result: **partial**

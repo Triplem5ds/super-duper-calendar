@@ -1,10 +1,10 @@
 // Command syncer validates the data repo and mirrors its merged view into the
-// dedicated Google calendar. It runs in the data repo's GitHub Actions workflow.
+// dedicated Google calendar over CalDAV. It runs in the mirror repo's GitHub
+// Actions workflow.
 //
 //	syncer validate -data DIR [-prev DIR]
-//	syncer sync     -data DIR [-prev DIR]
+//	syncer sync     -data DIR [-prev DIR]   (needs GOOGLE_EMAIL, GOOGLE_APP_PASSWORD, MIRROR_CALENDAR_ID)
 //	syncer stale    -data DIR
-//	syncer setup    -client-id ID -client-secret SECRET
 //	syncer version
 package main
 
@@ -33,11 +33,11 @@ const (
 	exitUsage = 2
 )
 
-var syncEnv = []string{"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN", "MIRROR_CALENDAR_ID"}
+var syncEnv = []string{"GOOGLE_EMAIL", "GOOGLE_APP_PASSWORD", "MIRROR_CALENDAR_ID"}
 
 func main() {
-	newAPI := func(ctx context.Context) (gcal.API, error) {
-		return gcal.NewAPI(ctx, os.Getenv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_SECRET"), os.Getenv("GOOGLE_REFRESH_TOKEN"))
+	newAPI := func(context.Context) (gcal.API, error) {
+		return gcal.NewAPI(os.Getenv("GOOGLE_EMAIL"), os.Getenv("GOOGLE_APP_PASSWORD")), nil
 	}
 	os.Exit(run(context.Background(), os.Args[1:], os.Getenv, newAPI, os.Stdout, os.Stderr, time.Now()))
 }
@@ -46,7 +46,7 @@ func main() {
 func run(ctx context.Context, args []string, getenv func(string) string,
 	newAPI func(ctx context.Context) (gcal.API, error), stdout, stderr io.Writer, now time.Time) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: syncer validate|sync|stale|setup|version [flags]")
+		fmt.Fprintln(stderr, "usage: syncer validate|sync|stale|version [flags]")
 		return exitUsage
 	}
 	cmd, rest := args[0], args[1:]
@@ -54,8 +54,6 @@ func run(ctx context.Context, args []string, getenv func(string) string,
 	fs.SetOutput(stderr)
 	data := fs.String("data", ".", "data repo checkout")
 	prev := fs.String("prev", "", "checkout of the previous commit (optional)")
-	clientID := fs.String("client-id", "", "Google OAuth client ID (setup)")
-	clientSecret := fs.String("client-secret", "", "Google OAuth client secret (setup)")
 	if err := fs.Parse(rest); err != nil {
 		return exitUsage
 	}
@@ -125,17 +123,6 @@ func run(ctx context.Context, args []string, getenv func(string) string,
 			fmt.Fprintf(stdout, "stale job: %s (last run older than its cadence + %s)\n", id, health.Slack)
 		}
 		if len(stale) > 0 {
-			return exitFail
-		}
-		return exitOK
-
-	case "setup":
-		if *clientID == "" || *clientSecret == "" {
-			fmt.Fprintln(stderr, "setup needs -client-id and -client-secret")
-			return exitUsage
-		}
-		if err := runSetup(ctx, *clientID, *clientSecret, stdout, stderr); err != nil {
-			fmt.Fprintf(stderr, "setup: %v\n", err)
 			return exitFail
 		}
 		return exitOK

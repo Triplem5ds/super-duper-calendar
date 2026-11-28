@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/api/calendar/v3"
-
 	"superduper/internal/gcal"
 )
 
@@ -17,7 +15,7 @@ var now = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 // fakeAPI is a minimal in-memory gcal.API (the gcal package's own fake lives in
 // an internal test file this package can't import).
 type fakeAPI struct {
-	events  []*calendar.Event
+	events  []gcal.Event
 	inserts int
 	summary string
 }
@@ -28,18 +26,17 @@ func (f *fakeAPI) Summary(context.Context, string) (string, error) {
 	}
 	return f.summary, nil
 }
-func (f *fakeAPI) List(context.Context, string) ([]*calendar.Event, error) { return f.events, nil }
-func (f *fakeAPI) Insert(_ context.Context, _ string, ev *calendar.Event) error {
+func (f *fakeAPI) List(context.Context, string) ([]gcal.Event, error) { return f.events, nil }
+func (f *fakeAPI) Put(_ context.Context, _ string, ev gcal.Event) error {
 	f.inserts++
 	f.events = append(f.events, ev)
 	return nil
 }
-func (f *fakeAPI) Update(context.Context, string, string, *calendar.Event) error { return nil }
-func (f *fakeAPI) Delete(context.Context, string, string) error                  { return nil }
+func (f *fakeAPI) Delete(context.Context, string, string) error { return nil }
 
 var fullEnv = map[string]string{
-	"GOOGLE_CLIENT_ID": "id", "GOOGLE_CLIENT_SECRET": "secret",
-	"GOOGLE_REFRESH_TOKEN": "token", "MIRROR_CALENDAR_ID": "abc@group.calendar.google.com",
+	"GOOGLE_EMAIL": "owner@gmail.com", "GOOGLE_APP_PASSWORD": "app-pass",
+	"MIRROR_CALENDAR_ID": "abc@group.calendar.google.com",
 }
 
 type result struct {
@@ -143,9 +140,22 @@ func TestUnknownCommand(t *testing.T) {
 	}
 }
 
-func TestSetupNeedsClientFlags(t *testing.T) {
-	if r := runWith(t, nil, "setup"); r.code != 2 {
-		t.Errorf("exit %d, want 2", r.code)
+func TestSetupIsGone(t *testing.T) {
+	// The OAuth setup command was removed with the move to CalDAV app passwords.
+	if r := runWith(t, nil, "setup"); r.code != 2 || !strings.Contains(r.stderr, "unknown command") {
+		t.Errorf("exit %d, stderr=%q", r.code, r.stderr)
+	}
+}
+
+func TestSyncNeedsAppPassword(t *testing.T) {
+	env := map[string]string{}
+	for k, v := range fullEnv {
+		env[k] = v
+	}
+	delete(env, "GOOGLE_APP_PASSWORD")
+	r := runWith(t, env, "sync", "-data", "testdata/valid")
+	if r.code != 2 || !strings.Contains(r.stderr, "GOOGLE_APP_PASSWORD") || r.apiCalled {
+		t.Errorf("exit %d, stderr=%q, apiCalled=%v", r.code, r.stderr, r.apiCalled)
 	}
 }
 

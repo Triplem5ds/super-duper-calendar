@@ -4,19 +4,16 @@ import (
 	"context"
 	"fmt"
 
-	"google.golang.org/api/calendar/v3"
-
 	"superduper/internal/merge"
 )
 
-// API is the part of the Google Calendar API the syncer uses. Every call names
-// the calendar explicitly; the syncer only ever passes the mirror calendar ID.
+// API is the part of Google CalDAV the syncer uses. Every call names the
+// calendar explicitly; the syncer only ever passes the mirror calendar ID.
 type API interface {
-	Summary(ctx context.Context, calID string) (string, error)         // the calendar's name
-	List(ctx context.Context, calID string) ([]*calendar.Event, error) // all events, all pages
-	Insert(ctx context.Context, calID string, ev *calendar.Event) error
-	Update(ctx context.Context, calID, googleID string, ev *calendar.Event) error
-	Delete(ctx context.Context, calID, googleID string) error
+	Summary(ctx context.Context, calID string) (string, error) // the calendar's name
+	List(ctx context.Context, calID string) ([]Event, error)   // every event resource
+	Put(ctx context.Context, calID string, ev Event) error     // create ev at its UID
+	Delete(ctx context.Context, calID, href string) error      // remove a listed resource
 }
 
 // Result counts what Reconcile did.
@@ -26,25 +23,27 @@ type Result struct {
 }
 
 // Reconcile makes calendar calID equal to desired. It holds no state: events are
-// matched by the private PropID property, and PropHash decides whether an event
-// changed. Events without PropID, extra events sharing a PropID (the first one
-// listed is kept), and events no longer desired are deleted. It stops at the
-// first API error; the next run repairs whatever is left.
+// matched by UID (derived from the Super Duper ID), and X-SDC-HASH decides
+// whether an event changed. Resources with an unknown or missing UID, extra
+// copies of a UID (the first one listed is kept), and events no longer desired
+// are deleted. A changed event, or one holding an occurrence edited in Google,
+// is deleted and written again, which overwrites the Google-side edit as the
+// spec requires. It stops at the first error; the next run repairs the rest.
 func Reconcile(ctx context.Context, api API, calID string, desired []merge.Item) (Result, error) {
 	var res Result
 
-	want := make(map[string]*calendar.Event, len(desired))
+	want := make(map[string]Event, len(desired))
 	order := make([]string, 0, len(desired))
 	for _, it := range desired {
-		g, warns, err := ToGoogle(it)
+		ev, warns, err := ToICal(it)
 		if err != nil {
 			return res, err
 		}
 		res.Warnings = append(res.Warnings, warns...)
-		if _, dup := want[it.ID]; !dup {
-			order = append(order, it.ID)
+		if _, dup := want[ev.UID]; !dup {
+			order = append(order, ev.UID)
 		}
-		want[it.ID] = g
+		want[ev.UID] = ev
 	}
 
 	existing, err := api.List(ctx, calID)
@@ -52,89 +51,44 @@ func Reconcile(ctx context.Context, api API, calID string, desired []merge.Item)
 		return res, fmt.Errorf("list mirror calendar: %w", err)
 	}
 
-	// Exceptions are single occurrences changed in Google (e.g. edited on the
-	// phone). They carry the master's sdc_id, so they are kept apart: they never
-	// count as the match for an ID, and a master that has them is recreated,
-	// which overwrites the Google-side edit as the spec requires.
-	exceptions := map[string][]string{} // master Google ID → exception Google IDs
-	var masters []*calendar.Event
-	for _, e := range existing {
-		if e.RecurringEventId != "" {
-			exceptions[e.RecurringEventId] = append(exceptions[e.RecurringEventId], e.Id)
-			continue
-		}
-		masters = append(masters, e)
-	}
-
-	have := map[string]*calendar.Event{}
+	have := map[string]Event{}
 	var stale []string
-	for _, e := range masters {
-		id := ""
-		if e.ExtendedProperties != nil {
-			id = e.ExtendedProperties.Private[PropID]
-		}
-		_, wanted := want[id]
-		_, kept := have[id]
-		if id == "" || !wanted || kept {
-			stale = append(stale, e.Id)
+	for _, e := range existing {
+		_, wanted := want[e.UID]
+		_, kept := have[e.UID]
+		if e.UID == "" || !wanted || kept {
+			stale = append(stale, e.Href)
 			continue
 		}
-		have[id] = e
+		have[e.UID] = e
 	}
 
-	deleteSeries := func(gid string) error {
-		for _, x := range exceptions[gid] {
-			if err := api.Delete(ctx, calID, x); err != nil {
-				return fmt.Errorf("delete %s: %w", x, err)
-			}
-		}
-		delete(exceptions, gid)
-		if err := api.Delete(ctx, calID, gid); err != nil {
-			return fmt.Errorf("delete %s: %w", gid, err)
-		}
-		return nil
-	}
-
-	for _, gid := range stale {
-		if err := deleteSeries(gid); err != nil {
-			return res, err
+	for _, href := range stale {
+		if err := api.Delete(ctx, calID, href); err != nil {
+			return res, fmt.Errorf("delete %s: %w", href, err)
 		}
 		res.Deleted++
 	}
 
-	for _, id := range order {
-		g := want[id]
-		cur, ok := have[id]
+	for _, uid := range order {
+		ev := want[uid]
+		cur, ok := have[uid]
 		switch {
 		case !ok:
-			if err := api.Insert(ctx, calID, g); err != nil {
-				return res, fmt.Errorf("insert %s: %w", id, err)
+			if err := api.Put(ctx, calID, ev); err != nil {
+				return res, fmt.Errorf("insert %s: %w", uid, err)
 			}
 			res.Inserted++
-		case len(exceptions[cur.Id]) > 0:
-			if err := deleteSeries(cur.Id); err != nil {
-				return res, err
+		case cur.Overridden || cur.Hash != ev.Hash:
+			if err := api.Delete(ctx, calID, cur.Href); err != nil {
+				return res, fmt.Errorf("delete %s for rewrite: %w", cur.Href, err)
 			}
-			if err := api.Insert(ctx, calID, g); err != nil {
-				return res, fmt.Errorf("insert %s: %w", id, err)
-			}
-			res.Updated++
-		case cur.ExtendedProperties.Private[PropHash] != g.ExtendedProperties.Private[PropHash]:
-			if err := api.Update(ctx, calID, cur.Id, g); err != nil {
-				return res, fmt.Errorf("update %s: %w", id, err)
+			if err := api.Put(ctx, calID, ev); err != nil {
+				return res, fmt.Errorf("rewrite %s: %w", uid, err)
 			}
 			res.Updated++
 		default:
 			res.Unchanged++
-		}
-	}
-
-	// Exceptions whose master is gone or was never ours.
-	for master, xs := range exceptions {
-		for _, x := range xs {
-			if err := api.Delete(ctx, calID, x); err != nil {
-				return res, fmt.Errorf("delete %s (occurrence of %s): %w", x, master, err)
-			}
 		}
 	}
 	return res, nil

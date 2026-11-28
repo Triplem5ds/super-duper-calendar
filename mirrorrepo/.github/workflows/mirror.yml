@@ -5,9 +5,10 @@
 # workflow pushed there could read that repo's secrets. The routine's tasks are
 # never given this repo, so the Google secrets here are out of its reach.
 #
-# Secrets (this repo): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-# GOOGLE_REFRESH_TOKEN, MIRROR_CALENDAR_ID, and DATA_DEPLOY_KEY (the private
-# half of a read-only deploy key on the data repo).
+# Secrets (this repo): GOOGLE_EMAIL and GOOGLE_APP_PASSWORD (the owner's Gmail
+# address and an app password; the syncer logs in to Google CalDAV with them),
+# MIRROR_CALENDAR_ID (the "Super Duper" calendar), and DATA_DEPLOY_KEY (the
+# private half of a read-only deploy key on the data repo).
 name: mirror
 
 on:
@@ -26,7 +27,7 @@ permissions:
 
 env:
   DATA_REPO: OWNER/calendar-data         # REPLACE with the data repo
-  SYNCER_VERSION: v0.1.0                 # REPLACE when deploying a new syncer
+  SYNCER_VERSION: v0.2.0                 # REPLACE when deploying a new syncer
   SYNCER_SHA256: REPLACE_WITH_SHA256_FROM_RELEASE
   CODE_REPO: OWNER/super-duper-calendar  # REPLACE with the code repo
 
@@ -57,9 +58,8 @@ jobs:
           chmod +x "$RUNNER_TEMP/syncer-linux-amd64"
       - name: Validate and sync to Google Calendar
         env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_EMAIL: ${{ secrets.GOOGLE_EMAIL }}
+          GOOGLE_APP_PASSWORD: ${{ secrets.GOOGLE_APP_PASSWORD }}
           MIRROR_CALENDAR_ID: ${{ secrets.MIRROR_CALENDAR_ID }}
         run: |
           prev=()
