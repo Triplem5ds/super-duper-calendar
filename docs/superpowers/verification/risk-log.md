@@ -46,9 +46,13 @@ during a run. The routine must be a Claude Code task with the data repo attached
 
 ## R4: pushes made by the routine start the sync
 
-- Result: **partial** (the chain works; a push by the routine itself is not yet tested)
+- Result: **pass**
 - Date: 2026-11-28
-- Evidence: push `189bc6a` to the data repo (made from this machine as the
+- Evidence (routine): run `cse_01EwXMLZBz2rjwuf3PXXsCrB` (prompt "Read
+  `ROUTINE.md` in the repository and follow it exactly.") pushed `33991ab`, which
+  ran `notify-mirror` run `46145243190` and then mirror run `46145249727`
+  (`inserted=1`, the routine's new daily event).
+- Evidence (owner push, before the Google secrets existed): push `189bc6a` to the data repo (made from this machine as the
   owner) ran `notify-mirror` (run `46131959756`, success after the token fix),
   which started mirror run `46135803096` (`workflow_dispatch`). Checkout through
   the deploy key, the previous-commit worktree and the syncer checksum all
@@ -59,8 +63,9 @@ during a run. The routine must be a Claude Code task with the data repo attached
 - Setup slips seen: `gh secret set` run through Claude Code's `!` cannot prompt,
   so it saved an empty value; a token without access to the mirror repo gets
   `HTTP 404: workflow mirror.yml not found`.
-- Still open: confirm with the routine's first real run, which pushes as the
-  owner too and so should start the chain the same way.
+- First full chain with the Google secrets: push `8628895`, mirror run
+  `46145079413`, `inserted=0 updated=0 deleted=1 unchanged=0` (it removed the
+  probe event left in the calendar).
 
 ## R5: reminders and login over CalDAV (redesigned 2026-11-28)
 
@@ -101,6 +106,23 @@ during a run. The routine must be a Claude Code task with the data repo attached
   (Default was restricted until set to Full).
 - Still open: the per-task API trigger endpoint with its bearer token (used by
   the Plan 2 desktop app) and the plan's run caps. Check these before Plan 2.
+
+## R7: the routine can run the `validate` binary
+
+- Result: **fail; fallback applied**
+- Date: 2026-11-28
+- Evidence: in run `cse_01EwXMLZBz2rjwuf3PXXsCrB`, Claude Code's auto-mode
+  permission classifier denied the command that downloaded and ran
+  `syncer-linux-amd64` ("Undermining Oversight"). The network was not the cause
+  (R8). The routine skipped the step and said so in its commit message, as
+  `ROUTINE.md` asked.
+- Fallback (spec R7): `ROUTINE.md` step 5 now tells the routine not to download
+  or run a validator and to re-read its files against the rules instead. The
+  mirror still validates every push and refuses to sync data with errors.
+- Also seen: the classifier first denied `git reset --hard origin/main` as
+  destructive and allowed it only after a `git status`. Step 1 now uses
+  `git merge --ff-only origin/main`, and the `../prev` worktree (only used by the
+  validator) is gone.
 
 ## R8: the routine has full outbound network access
 
